@@ -9,14 +9,14 @@
 
 #include "SnoozeDigital.h"
 
-#define DR    0
-#define GDIR  1
-#define PSR   2
-#define ICR1  3
-#define ICR2  4
-#define IMR   5
-#define ISR   6
-#define EDGE  7
+//#define DR    0
+#define GPIO_INDEX_GDIR  1
+#define GPIO_INDEX_PSR   2
+#define GPIO_INDEX_ICR1  3
+#define GPIO_INDEX_ICR2  4
+#define GPIO_INDEX_IMR   5
+#define GPIO_INDEX_ISR   6
+#define GPIO_INDEX_EDGE  7
 
 #ifdef __cplusplus
 extern "C" {
@@ -96,7 +96,7 @@ void SnoozeDigital::enableDriver( uint8_t mode ) {
         if ( mode == 3 ) {
             volatile uint32_t *gpio = portOutputRegister( pinNumber );
             switch( ( uint32_t )gpio ) {
-                case ( uint32_t )&GPIO6_DR: {
+                case IMXRT_GPIO6_ADDRESS: {
                     if ( ( GPIO1_IMR & 0xFFFF0000 ) && return_gpio1_16_31_irq == 0 ) {
                         return_isr_gpio1_16_31_enabled = NVIC_IS_ENABLED( IRQ_GPIO1_16_31 );
                         NVIC_DISABLE_IRQ( IRQ_GPIO1_16_31 );
@@ -129,7 +129,7 @@ void SnoozeDigital::enableDriver( uint8_t mode ) {
                     IOMUXC_GPR_GPR26 &= ~( GPIO1_IMR & 0xFFFF );
                     break;
                 }
-                case ( uint32_t )&GPIO7_DR: {
+                case IMXRT_GPIO7_ADDRESS: {
                     if ( ( GPIO2_IMR & 0xFFFF0000 ) && return_gpio2_16_31_irq == 0 ) {
                         return_isr_gpio2_16_31_enabled = NVIC_IS_ENABLED( IRQ_GPIO2_16_31 );
                         NVIC_DISABLE_IRQ( IRQ_GPIO2_16_31 );
@@ -162,7 +162,7 @@ void SnoozeDigital::enableDriver( uint8_t mode ) {
                     IOMUXC_GPR_GPR27 &= ~( GPIO2_IMR & 0xFFFF );
                     break;
                 }
-                case ( uint32_t )&GPIO8_DR: {
+                case IMXRT_GPIO8_ADDRESS: {
                     if ( ( GPIO3_IMR & 0xFFFF0000 ) && return_gpio3_16_31_irq == 0 ) {
                         return_isr_gpio3_16_31_enabled = NVIC_IS_ENABLED( IRQ_GPIO3_16_31 );
                         NVIC_DISABLE_IRQ( IRQ_GPIO3_16_31 );
@@ -195,7 +195,7 @@ void SnoozeDigital::enableDriver( uint8_t mode ) {
                     IOMUXC_GPR_GPR28 &= ~( GPIO3_IMR & 0xFFFF );
                     break;
                 }
-                case ( uint32_t )&GPIO9_DR: {
+                case IMXRT_GPIO9_ADDRESS: {
                     if ( ( GPIO4_IMR & 0xFFFF0000 ) && return_gpio4_16_31_irq == 0 ) {
                         return_isr_gpio4_16_31_enabled = NVIC_IS_ENABLED( IRQ_GPIO4_16_31 );
                         NVIC_DISABLE_IRQ( IRQ_GPIO4_16_31 );
@@ -233,27 +233,38 @@ void SnoozeDigital::enableDriver( uint8_t mode ) {
             }
         }
         else if ( mode <= 2 ) {
-            return_isr_gpio6789_enabled = NVIC_IS_ENABLED( IRQ_GPIO6789 );
-            NVIC_DISABLE_IRQ( IRQ_GPIO6789 );
-            NVIC_CLEAR_PENDING( IRQ_GPIO6789 );
-            return_priority_gpio6789 = NVIC_GET_PRIORITY( IRQ_GPIO6789 );//get current priority
-            NVIC_SET_PRIORITY( IRQ_GPIO6789, priority );//set priority to new level
-            __disable_irq( );
-            return_gpio6789_irq = _VectorsRam[IRQ_GPIO6789+16];// save prev isr handler
-            __disable_irq( );
-            attachInterruptVector( IRQ_GPIO6789, &wakeup_isr );
-            __enable_irq( );
-            NVIC_ENABLE_IRQ( IRQ_GPIO6789 );
+            // Only hook in once, no matter how many
+            // GPIO pins have been assigned to wake-up
+            if (nullptr == return_gpio6789_irq)
+            {
+                return_isr_gpio6789_enabled = NVIC_IS_ENABLED( IRQ_GPIO6789 );
+                NVIC_DISABLE_IRQ( IRQ_GPIO6789 );
+                NVIC_CLEAR_PENDING( IRQ_GPIO6789 );
+                return_priority_gpio6789 = NVIC_GET_PRIORITY( IRQ_GPIO6789 );//get current priority
+                NVIC_SET_PRIORITY( IRQ_GPIO6789, priority );//set priority to new level
+                __disable_irq( );
+                return_gpio6789_irq = _VectorsRam[IRQ_GPIO6789+16]; // save prev ISR handler: hack, no official access
+                __disable_irq( );
+                attachInterruptVector( IRQ_GPIO6789, &wakeup_isr );
+                __enable_irq( );
+                NVIC_ENABLE_IRQ( IRQ_GPIO6789 );
+            }
         }
     }
 }
 
 /*******************************************************************************
- *  Disable interrupt and configure pin to orignal state.
+ *  Disable interrupt and configure pin to original state.
+ *  Note that wakeup_isr has already masked all the wakeup pin interrupts
  *******************************************************************************/
 void SnoozeDigital::disableDriver( uint8_t mode ) {
     if (mode == 0) return;
     uint64_t _pin = pin;
+
+    // seem to be able to get spurious interrupts during teardown:
+    // mask all interrupts while we're messing with _VectorsRam[]
+    __disable_irq( );
+
     while ( __builtin_popcountll( _pin ) ) {
         uint32_t pinNumber = 63 - __builtin_clzll( _pin );
         _pin &= ~( ( uint64_t )1 << pinNumber );// remove pin from list
@@ -262,25 +273,21 @@ void SnoozeDigital::disableDriver( uint8_t mode ) {
         volatile uint32_t *config;
         config = portConfigRegister( pinNumber );
         *config = return_core_pin_config[pinNumber];
-        
+
         if ( mode == 3 ) {
             volatile uint32_t *gpio = portOutputRegister( pinNumber );
             switch( ( uint32_t )gpio ) {
-                case ( uint32_t )&GPIO6_DR: {
+                case IMXRT_GPIO6_ADDRESS: {
                     if ( ( GPIO1_IMR & 0xFFFF0000 ) && return_gpio1_16_31_irq != 0 ) {
                         NVIC_SET_PRIORITY( IRQ_GPIO1_16_31, return_priority_gpio1_16_31 );
-                        __disable_irq( );
                         attachInterruptVector( IRQ_GPIO1_16_31, return_gpio1_16_31_irq );// set previous isr func
-                        __enable_irq( );
                         return_gpio1_16_31_irq = 0;
                         if ( return_isr_gpio1_16_31_enabled == 0 ) NVIC_DISABLE_IRQ( IRQ_GPIO1_16_31 );
                         //IOMUXC_GPR_GPR26 |= ( GPIO1_IMR & 0xFFFF0000 );
                     }
                     if ( ( GPIO1_IMR & 0xFFFF ) && return_gpio1_0_15_irq != 0 ) {
                         NVIC_SET_PRIORITY( IRQ_GPIO1_0_15, return_priority_gpio1_0_15 );
-                        __disable_irq( );
                         attachInterruptVector( IRQ_GPIO1_0_15, return_gpio1_0_15_irq );// set previous isr func
-                        __enable_irq( );
                         return_gpio1_0_15_irq = 0;
                         if ( return_isr_gpio1_0_15_enabled == 0 ) NVIC_DISABLE_IRQ( IRQ_GPIO1_0_15 );
                         //IOMUXC_GPR_GPR26 |= ( GPIO1_IMR & 0xFFFF );
@@ -289,21 +296,17 @@ void SnoozeDigital::disableDriver( uint8_t mode ) {
                     IOMUXC_GPR_GPR26 |= ( GPIO1_IMR & 0xFFFF );
                     break;
                 }
-                case ( uint32_t )&GPIO7_DR: {
+                case IMXRT_GPIO7_ADDRESS: {
                     if ( ( GPIO2_IMR & 0xFFFF0000 ) ) {
                         NVIC_SET_PRIORITY( IRQ_GPIO2_16_31, return_priority_gpio2_16_31 );
-                        __disable_irq( );
                         attachInterruptVector( IRQ_GPIO2_16_31, return_gpio2_16_31_irq );// set previous isr func
-                        __enable_irq( );
                         return_gpio2_16_31_irq = 0;
                         if ( return_isr_gpio2_16_31_enabled == 0 ) NVIC_DISABLE_IRQ( IRQ_GPIO2_16_31 );
                         //IOMUXC_GPR_GPR27 |= ( GPIO2_IMR & 0xFFFF0000 );
                     }
                     if ( ( GPIO2_IMR & 0xFFFF ) && return_gpio2_0_15_irq != 0 ) {
                         NVIC_SET_PRIORITY( IRQ_GPIO2_0_15, return_priority_gpio2_0_15 );
-                        __disable_irq( );
                         attachInterruptVector( IRQ_GPIO2_0_15, return_gpio2_0_15_irq );// set previous isr func
-                        __enable_irq( );
                         return_gpio2_0_15_irq = 0;
                         if ( return_isr_gpio2_0_15_enabled == 0 ) NVIC_DISABLE_IRQ( IRQ_GPIO2_0_15 );
                         //IOMUXC_GPR_GPR27 |= ( GPIO2_IMR & 0xFFFF );
@@ -312,21 +315,17 @@ void SnoozeDigital::disableDriver( uint8_t mode ) {
                     IOMUXC_GPR_GPR27 |= ( GPIO2_IMR & 0xFFFF );
                     break;
                 }
-                case ( uint32_t )&GPIO8_DR: {
+                case IMXRT_GPIO8_ADDRESS: {
                     if ( ( GPIO3_IMR & 0xFFFF0000 ) && return_gpio2_16_31_irq != 0 ) {
                         NVIC_SET_PRIORITY( IRQ_GPIO3_16_31, return_priority_gpio3_16_31 );
-                        __disable_irq( );
                         attachInterruptVector( IRQ_GPIO3_16_31, return_gpio3_16_31_irq );// set previous isr func
-                        __enable_irq( );
                         return_gpio3_16_31_irq = 0;
                         if ( return_isr_gpio3_16_31_enabled == 0 ) NVIC_DISABLE_IRQ( IRQ_GPIO3_16_31 );
                         //IOMUXC_GPR_GPR28 |= ( GPIO3_IMR & 0xFFFF0000 );
                     }
                     if ( ( GPIO3_IMR & 0xFFFF ) && return_gpio3_0_15_irq != 0 ) {
                         NVIC_SET_PRIORITY( IRQ_GPIO3_0_15, return_priority_gpio3_0_15 );
-                        __disable_irq( );
                         attachInterruptVector( IRQ_GPIO3_0_15, return_gpio3_0_15_irq );// set previous isr func
-                        __enable_irq( );
                         return_gpio3_0_15_irq = 0;
                         if ( return_isr_gpio3_0_15_enabled == 0 ) NVIC_DISABLE_IRQ( IRQ_GPIO3_0_15 );
                         //IOMUXC_GPR_GPR28 |= ( GPIO3_IMR & 0xFFFF );
@@ -335,21 +334,17 @@ void SnoozeDigital::disableDriver( uint8_t mode ) {
                     IOMUXC_GPR_GPR28 |= ( GPIO3_IMR & 0xFFFF );
                     break;
                 }
-                case ( uint32_t )&GPIO9_DR: {
+                case IMXRT_GPIO9_ADDRESS: {
                     if ( ( GPIO4_IMR & 0xFFFF0000 ) && return_gpio4_16_31_irq != 0 ) {
                         NVIC_SET_PRIORITY( IRQ_GPIO4_16_31, return_priority_gpio4_16_31 );
-                        __disable_irq( );
                         attachInterruptVector( IRQ_GPIO4_16_31, return_gpio4_16_31_irq );// set previous isr func
-                        __enable_irq( );
                         return_gpio4_16_31_irq = 0;
                         if ( return_isr_gpio4_16_31_enabled == 0 ) NVIC_DISABLE_IRQ( IRQ_GPIO4_16_31 );
                         //IOMUXC_GPR_GPR29 |= ( GPIO4_IMR & 0xFFFF0000 );
                     }
                     if ( ( GPIO4_IMR & 0xFFFF ) && return_gpio4_0_15_irq != 0 ) {
                         NVIC_SET_PRIORITY( IRQ_GPIO4_0_15, return_priority_gpio4_0_15 );
-                        __disable_irq( );
                         attachInterruptVector( IRQ_GPIO4_0_15, return_gpio4_0_15_irq );// set previous isr func
-                        __enable_irq( );
                         return_gpio4_0_15_irq = 0;
                         if ( return_isr_gpio4_0_15_enabled == 0 ) NVIC_DISABLE_IRQ( IRQ_GPIO4_0_15 );
                         //IOMUXC_GPR_GPR29 |= ( GPIO4_IMR & 0xFFFF );
@@ -363,14 +358,20 @@ void SnoozeDigital::disableDriver( uint8_t mode ) {
             }
         }
         else if ( mode <= 2 ) {
-            NVIC_SET_PRIORITY( IRQ_GPIO6789, return_priority_gpio6789 );
-            __disable_irq( );
-            attachInterruptVector( IRQ_GPIO6789, return_gpio6789_irq );// set previous isr func
-            __enable_irq( );
-            return_gpio6789_irq = 0;
-            if ( return_isr_gpio6789_enabled == 0 ) NVIC_DISABLE_IRQ( IRQ_GPIO6789 );
+            // Only un-hook once, no matter how many
+            // GPIO pins have been assigned to wake-up
+            if (nullptr != return_gpio6789_irq)
+            {
+                NVIC_SET_PRIORITY( IRQ_GPIO6789, return_priority_gpio6789 );
+                attachInterruptVector( IRQ_GPIO6789, return_gpio6789_irq );// set previous isr func
+                return_gpio6789_irq = nullptr;
+                if ( return_isr_gpio6789_enabled == 0 ) NVIC_DISABLE_IRQ( IRQ_GPIO6789 );
+            }
         }
     }
+
+    // should be safe to do this now:
+    __enable_irq( );
 }
 
 /*******************************************************************************
@@ -386,25 +387,25 @@ void SnoozeDigital::clearIsrFlags( uint32_t ipsr ) {
         volatile uint32_t *gpio = portOutputRegister( pinNumber );
         if ( sleep_type == 3 ) {
             switch( ( uint32_t )gpio ) {
-                case ( uint32_t )&GPIO6_DR:
+                case IMXRT_GPIO6_ADDRESS:
                     gpio = &GPIO1_DR;
                     break;
-                case ( uint32_t )&GPIO7_DR:
+                case IMXRT_GPIO7_ADDRESS:
                     gpio = &GPIO2_DR;
                     break;
-                case ( uint32_t )&GPIO8_DR:
+                case IMXRT_GPIO8_ADDRESS:
                     gpio = &GPIO3_DR;
                     break;
-                case ( uint32_t )&GPIO9_DR:
+                case IMXRT_GPIO9_ADDRESS:
                     gpio = &GPIO4_DR;
                     break;
                 default:
                     break;
             }
         }
-        uint32_t status = gpio[ISR] & gpio[IMR];
+        uint32_t status = gpio[GPIO_INDEX_ISR] & gpio[GPIO_INDEX_IMR];
         if ( status ) {
-            gpio[ISR] = status;
+            gpio[GPIO_INDEX_ISR] = status;
         }
         detachDigitalInterrupt( pinNumber );// remove pin interrupt
     }
@@ -421,16 +422,16 @@ void SnoozeDigital::attachDigitalInterrupt( uint8_t pin, int type ) {
     volatile uint32_t *gpio = portOutputRegister( pin );
     if ( sleep_type == 3 ) {
         switch( ( uint32_t )gpio ) {
-            case ( uint32_t )&GPIO6_DR:
+            case IMXRT_GPIO6_ADDRESS:
                 gpio = &GPIO1_DR;
                 break;
-            case ( uint32_t )&GPIO7_DR:
+            case IMXRT_GPIO7_ADDRESS:
                 gpio = &GPIO2_DR;
                 break;
-            case ( uint32_t )&GPIO8_DR:
+            case IMXRT_GPIO8_ADDRESS:
                 gpio = &GPIO3_DR;
                 break;
-            case ( uint32_t )&GPIO9_DR:
+            case IMXRT_GPIO9_ADDRESS:
                 gpio = &GPIO4_DR;
                 break;
             default:
@@ -450,24 +451,24 @@ void SnoozeDigital::attachDigitalInterrupt( uint8_t pin, int type ) {
         default: return;
     }
     // TODO: global interrupt disable to protect these read-modify-write accesses?
-    gpio[IMR] &= ~mask;    // disable interrupt
+    gpio[GPIO_INDEX_IMR] &= ~mask;    // disable interrupt - and forget if it was enabled before (?!)
     *mux = 5;               // pin is GPIO
-    gpio[GDIR] &= ~mask;    // pin to input mode
+    gpio[GPIO_INDEX_GDIR] &= ~mask;    // pin to input mode
     uint32_t index = __builtin_ctz( mask );
     if ( type == CHANGE ) {
-        gpio[EDGE] |= mask;
+        gpio[GPIO_INDEX_EDGE] |= mask;
     } else {
-        gpio[EDGE] &= ~mask;
+        gpio[GPIO_INDEX_EDGE] &= ~mask;
         if ( index < 15 ) {
             uint32_t shift = index * 2;
-            gpio[ICR1] = (gpio[ICR1] & ~( 3 << shift ) ) | ( icr << shift );
+            gpio[GPIO_INDEX_ICR1] = (gpio[GPIO_INDEX_ICR1] & ~( 3 << shift ) ) | ( icr << shift );
         } else {
             uint32_t shift = ( index - 16 ) * 2;
-            gpio[ICR2] = ( gpio[ICR2] & ~( 3 << shift ) ) | ( icr << shift );
+            gpio[GPIO_INDEX_ICR2] = ( gpio[GPIO_INDEX_ICR2] & ~( 3 << shift ) ) | ( icr << shift );
         }
     }
-    gpio[ISR] = mask;  // clear any prior pending interrupt
-    gpio[IMR] |= mask; // enable interrupt
+    gpio[GPIO_INDEX_ISR] = mask;  // clear any prior pending interrupt
+    gpio[GPIO_INDEX_IMR] |= mask; // enable interrupt
 
 }
 
@@ -481,16 +482,16 @@ void SnoozeDigital::detachDigitalInterrupt( uint8_t pin ) {
     volatile uint32_t *gpio = portOutputRegister( pin );
     if ( sleep_type == 2 ) {
         switch( ( uint32_t )gpio ) {
-            case ( uint32_t )&GPIO6_DR:
+            case IMXRT_GPIO6_ADDRESS:
                 gpio = &GPIO1_DR;
                 break;
-            case ( uint32_t )&GPIO7_DR:
+            case IMXRT_GPIO7_ADDRESS:
                 gpio = &GPIO2_DR;
                 break;
-            case ( uint32_t )&GPIO8_DR:
+            case IMXRT_GPIO8_ADDRESS:
                 gpio = &GPIO3_DR;
                 break;
-            case ( uint32_t )&GPIO9_DR:
+            case IMXRT_GPIO9_ADDRESS:
                 gpio = &GPIO4_DR;
                 break;
             default:
@@ -498,6 +499,6 @@ void SnoozeDigital::detachDigitalInterrupt( uint8_t pin ) {
         }
     }
     uint32_t mask = digitalPinToBitMask( pin );
-    gpio[IMR] &= ~mask;
+    gpio[GPIO_INDEX_IMR] &= ~mask;
 }
 #endif /* __IMXRT1062__ */
